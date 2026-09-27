@@ -50,9 +50,11 @@ function seedNpcTargets() {
 
   const now = new Date().toISOString();
 
-  // 16 vaha: 4 kaynak turu x 4'er adet, tier'lar karisik.
+  // 20 vaha: 4 kaynak turu x 5'er adet, tier'lar karisik. 200x200'luk
+  // dunyada bu, onceki (50x50, 26 hedef) haline gore ~12 kat daha seyrek
+  // bir dagilim verir.
   for (const resource of OASIS_RESOURCES) {
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       const tier = pick(OASIS_TIERS);
       insert.run(
         'oasis',
@@ -68,8 +70,8 @@ function seedNpcTargets() {
     }
   }
 
-  // 10 haydut kampi.
-  for (let i = 1; i <= 10; i++) {
+  // 15 haydut kampi.
+  for (let i = 1; i <= 15; i++) {
     const capacity = randInt(300, 600);
     insert.run(
       'bandit_camp',

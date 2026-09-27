@@ -6,7 +6,7 @@
 
 const { DatabaseSync } = require('node:sqlite');
 const path = require('path');
-const { getProductionPerHour } = require('./game-config');
+const { getProductionPerHour, WORLD_SIZE } = require('./game-config');
 
 // Veritabani dosyasi proje klasorunde "game.db" adiyla olusturulacak/acilacak.
 const db = new DatabaseSync(path.join(__dirname, 'game.db'));
@@ -230,6 +230,15 @@ function initDatabase() {
     )
   `);
 
+  // ---- META TABLOSU ----
+  // Tek satirlik ayarlar icin (su an sadece dunya boyutu takibi icin).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS meta (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    )
+  `);
+
   // ---- MIGRATION (onceki asamalardan kalma eski game.db dosyalari icin) ----
   // Asagidaki ALTER'lar sutun zaten varsa sessizce hata verir, o hata yoksayilir.
   try { db.exec('ALTER TABLE buildings ADD COLUMN upgrading INTEGER DEFAULT 0'); } catch (err) {}
@@ -272,6 +281,35 @@ function initDatabase() {
   const insertMarket = db.prepare('INSERT INTO buildings (village_id, type, level) VALUES (?, ?, 1)');
   for (const v of villagesWithoutMarket) {
     insertMarket.run(v.id, 'market');
+  }
+
+  // Dunya boyutu (game-config.js -> WORLD_SIZE) degistiginde, tum koyleri
+  // ve PvE hedeflerini yeni haritaya gore rastgele yeniden dagitir. Sadece
+  // deger gercekten degistiginde calisir (meta tablosunda izleniyor),
+  // normal baslatmalarda hicbir sey yapmaz.
+  const worldSizeRow = db.prepare("SELECT value FROM meta WHERE key = 'world_size'").get();
+  const storedWorldSize = worldSizeRow ? parseInt(worldSizeRow.value, 10) : 0;
+  if (storedWorldSize !== WORLD_SIZE) {
+    const allVillages = db.prepare('SELECT id FROM villages').all();
+    const updateVillageCoords = db.prepare('UPDATE villages SET x = ?, y = ? WHERE id = ?');
+    for (const v of allVillages) {
+      updateVillageCoords.run(Math.floor(Math.random() * WORLD_SIZE), Math.floor(Math.random() * WORLD_SIZE), v.id);
+    }
+
+    const allNpc = db.prepare('SELECT id FROM npc_targets').all();
+    const updateNpcCoords = db.prepare('UPDATE npc_targets SET x = ?, y = ? WHERE id = ?');
+    for (const n of allNpc) {
+      updateNpcCoords.run(Math.floor(Math.random() * WORLD_SIZE), Math.floor(Math.random() * WORLD_SIZE), n.id);
+    }
+
+    db.prepare(`
+      INSERT INTO meta (key, value) VALUES ('world_size', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(String(WORLD_SIZE));
+
+    if (allVillages.length > 0 || allNpc.length > 0) {
+      console.log('Dunya boyutu guncellendi, koy/PvE konumlari yeniden dagitildi.');
+    }
   }
 
   // Uretim hizi formulu (game-config.js -> BASE_PRODUCTION_PER_HOUR)

@@ -21,9 +21,10 @@ const TIME_MULTIPLIER = 1.3;
 // Bir koyde ayni anda en fazla kac bina insa edilebilir.
 const MAX_CONCURRENT_UPGRADES = 2;
 
-// Dunya haritasinin boyutu (Asama 5'te kullanilacak, simdiden koylere
-// rastgele bir koordinat atamak icin kullaniliyor -> saldiri mesafesi hesabi).
-const WORLD_SIZE = 50;
+// Dunya haritasinin boyutu (200x200 = 40.000 kare). Koylere ve PvE
+// hedeflerine rastgele koordinat atamak icin kullaniliyor. 1000-2000
+// oyunculuk bir dunya icin makul bir yogunluk verir (~1 koy / 20-40 kare).
+const WORLD_SIZE = 200;
 
 // Kislanin her seviyesi, asker egitim suresini bu oranda kisaltir
 // (Merkez Binasinin insaat suresini kisaltmasiyla ayni mantik).

@@ -1004,11 +1004,14 @@
 
   const CIV_CLASS = { roma: 'civ-roma', galya: 'civ-galya', toton: 'civ-toton' };
   const MAP_MIN_SPAN = 6;
+  const NS = 'http://www.w3.org/2000/svg';
   let mapVillages = [];
   let activeMapVillageId = null;
-  let mapWorldSize = 50;
-  let mapView = { x: 0, y: 0, w: 50, h: 50 };
+  let mapWorldSize = 200;
+  let mapView = { x: 0, y: 0, w: 200, h: 200 };
   let mapDragState = null;
+  let terrainFeatures = null;
+  let terrainForWorldSize = 0;
 
   async function fetchMap() {
     try {
@@ -1030,8 +1033,13 @@
     return { x, y, w, h };
   }
 
-  function applyMapView() {
+  function setMapViewBox() {
     el.mapSvg.setAttribute('viewBox', `${mapView.x} ${mapView.y} ${mapView.w} ${mapView.h}`);
+  }
+
+  function applyMapView() {
+    setMapViewBox();
+    redrawMapMarkers();
   }
 
   function zoomMap(factor) {
@@ -1094,12 +1102,174 @@
       w: mapDragState.view.w,
       h: mapDragState.view.h
     });
-    applyMapView();
+    // Suruklerken sadece viewBox guncellenir (akici olsun diye); binlerce
+    // isaretciyi her piksel hareketinde yeniden cizmek performansi
+    // dusurur. Isaretciler suruklerken de gorunur, sadece surukleme
+    // bitince (pointerup) taze veriyle yeniden cizilirler.
+    setMapViewBox();
   });
 
   ['pointerup', 'pointercancel', 'pointerleave'].forEach((evt) => {
-    el.mapSvg.addEventListener(evt, () => { mapDragState = null; });
+    el.mapSvg.addEventListener(evt, () => {
+      if (mapDragState) redrawMapMarkers();
+      mapDragState = null;
+    });
   });
+
+  // Basit, sabit tohumlu (seeded) sozde-rastgele sayi ureteci. Boylece
+  // arazi dokusu her tarayicida AYNI gorunur ve sunucudan veri cekmeye
+  // gerek kalmaz (tamamen dekoratif, oyun mantigini etkilemez).
+  function mulberry32(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Dunya boyutuna gore bir kereye mahsus arazi ozellikleri (orman/tepe/
+  // cayir/gol) uretir ve hafizada tutar; tab her acildiginda yeniden
+  // hesaplanmaz.
+  function getTerrainFeatures(worldSize) {
+    if (terrainFeatures && terrainForWorldSize === worldSize) return terrainFeatures;
+
+    const rand = mulberry32(42);
+    const features = [];
+    const clusterCount = Math.round(worldSize * worldSize / 700);
+
+    for (let i = 0; i < clusterCount; i++) {
+      const roll = rand();
+      const type = roll < 0.4 ? 'forest' : roll < 0.65 ? 'hill' : roll < 0.9 ? 'meadow' : 'lake';
+      features.push({
+        type,
+        x: rand() * worldSize,
+        y: rand() * worldSize,
+        rx: (type === 'lake' ? 3 : 4) + rand() * (worldSize / 22),
+        ry: (type === 'lake' ? 2 : 3) + rand() * (worldSize / 26),
+        rotation: Math.round(rand() * 360)
+      });
+    }
+
+    terrainFeatures = features;
+    terrainForWorldSize = worldSize;
+    return features;
+  }
+
+  function drawTerrainLayer(svg, worldSize) {
+    const layer = document.createElementNS(NS, 'g');
+    layer.setAttribute('id', 'map-terrain-layer');
+
+    const ground = document.createElementNS(NS, 'rect');
+    ground.setAttribute('x', 0); ground.setAttribute('y', 0);
+    ground.setAttribute('width', worldSize); ground.setAttribute('height', worldSize);
+    ground.setAttribute('class', 'map-base-ground');
+    layer.appendChild(ground);
+
+    for (const f of getTerrainFeatures(worldSize)) {
+      const ellipse = document.createElementNS(NS, 'ellipse');
+      ellipse.setAttribute('cx', f.x);
+      ellipse.setAttribute('cy', f.y);
+      ellipse.setAttribute('rx', f.rx);
+      ellipse.setAttribute('ry', f.ry);
+      ellipse.setAttribute('transform', `rotate(${f.rotation} ${f.x} ${f.y})`);
+      ellipse.setAttribute('class', 'map-terrain-' + f.type);
+      ellipse.setAttribute('filter', 'url(#terrain-blur)');
+      layer.appendChild(ellipse);
+    }
+
+    svg.appendChild(layer);
+  }
+
+  function drawGridLayer(svg, worldSize) {
+    const layer = document.createElementNS(NS, 'g');
+    layer.setAttribute('id', 'map-grid-layer');
+
+    const step = Math.max(5, Math.round(worldSize / 20));
+    for (let i = 0; i <= worldSize; i += step) {
+      const vLine = document.createElementNS(NS, 'line');
+      vLine.setAttribute('x1', i); vLine.setAttribute('y1', 0);
+      vLine.setAttribute('x2', i); vLine.setAttribute('y2', worldSize);
+      vLine.setAttribute('class', 'map-grid-line');
+      layer.appendChild(vLine);
+
+      const hLine = document.createElementNS(NS, 'line');
+      hLine.setAttribute('x1', 0); hLine.setAttribute('y1', i);
+      hLine.setAttribute('x2', worldSize); hLine.setAttribute('y2', i);
+      hLine.setAttribute('class', 'map-grid-line');
+      layer.appendChild(hLine);
+    }
+
+    svg.appendChild(layer);
+  }
+
+  // Sadece o an gorunen (+ kenarlardan bir pay) koy/PvE isaretlerini cizer.
+  // Binlerce oyuncu olsa bile ekranda hep makul sayida eleman kalir.
+  function redrawMapMarkers() {
+    let layer = document.getElementById('map-markers-layer');
+    if (!layer) {
+      layer = document.createElementNS(NS, 'g');
+      layer.setAttribute('id', 'map-markers-layer');
+      el.mapSvg.appendChild(layer);
+    }
+    layer.innerHTML = '';
+
+    const marginX = mapView.w * 0.15;
+    const marginY = mapView.h * 0.15;
+    const minX = mapView.x - marginX, maxX = mapView.x + mapView.w + marginX;
+    const minY = mapView.y - marginY, maxY = mapView.y + mapView.h + marginY;
+    const inView = (px, py) => px >= minX && px <= maxX && py >= minY && py <= maxY;
+
+    for (const v of mapVillages) {
+      if (!inView(v.x, v.y)) continue;
+
+      const halo = document.createElementNS(NS, 'circle');
+      halo.setAttribute('cx', v.x);
+      halo.setAttribute('cy', v.y);
+      halo.setAttribute('r', v.isMine ? 2.2 : 1.6);
+      halo.setAttribute('class', 'map-village-dot-halo');
+      layer.appendChild(halo);
+
+      const dot = document.createElementNS(NS, 'circle');
+      dot.setAttribute('cx', v.x);
+      dot.setAttribute('cy', v.y);
+      dot.setAttribute('r', v.isMine ? 1.3 : 0.9);
+      dot.setAttribute('class', 'map-village-dot ' + (v.isMine ? 'is-mine' : (CIV_CLASS[v.civilization] || 'civ-roma')));
+      dot.addEventListener('click', () => openVillageInfoSheet(v));
+      layer.appendChild(dot);
+
+      const label = document.createElementNS(NS, 'text');
+      label.setAttribute('x', v.x);
+      label.setAttribute('y', v.y - 2);
+      label.setAttribute('class', v.isMine ? 'map-village-label' : 'map-village-clan-tag');
+      label.textContent = v.isMine ? 'Sen' : (v.clanTag || '');
+      if (label.textContent) layer.appendChild(label);
+    }
+
+    for (const t of state.mapNpcTargets) {
+      if (!inView(t.x, t.y)) continue;
+
+      const isOasis = t.npcType === 'oasis';
+      const dotClass = isOasis ? (t.claimed ? 'npc-claimed' : 'npc-oasis') : 'npc-bandit';
+
+      const dot = document.createElementNS(NS, 'circle');
+      dot.setAttribute('cx', t.x);
+      dot.setAttribute('cy', t.y);
+      dot.setAttribute('r', 0.95);
+      dot.setAttribute('class', 'map-npc-dot ' + dotClass);
+      dot.addEventListener('click', () => openNpcInfoSheet(t));
+      layer.appendChild(dot);
+
+      const icon = document.createElementNS(NS, 'use');
+      icon.setAttribute('href', isOasis ? '#icon-oasis' : '#icon-bandit-camp');
+      icon.setAttribute('x', t.x - 0.7);
+      icon.setAttribute('y', t.y - 0.7);
+      icon.setAttribute('width', 1.4);
+      icon.setAttribute('height', 1.4);
+      icon.style.pointerEvents = 'none';
+      layer.appendChild(icon);
+    }
+  }
 
   function renderMap(worldSize, villages) {
     mapWorldSize = worldSize;
@@ -1115,67 +1285,9 @@
     const svg = el.mapSvg;
     svg.innerHTML = '';
 
-    const ns = 'http://www.w3.org/2000/svg';
-
-    for (let i = 0; i <= worldSize; i += 5) {
-      const vLine = document.createElementNS(ns, 'line');
-      vLine.setAttribute('x1', i); vLine.setAttribute('y1', 0);
-      vLine.setAttribute('x2', i); vLine.setAttribute('y2', worldSize);
-      vLine.setAttribute('class', 'map-grid-line');
-      svg.appendChild(vLine);
-
-      const hLine = document.createElementNS(ns, 'line');
-      hLine.setAttribute('x1', 0); hLine.setAttribute('y1', i);
-      hLine.setAttribute('x2', worldSize); hLine.setAttribute('y2', i);
-      hLine.setAttribute('class', 'map-grid-line');
-      svg.appendChild(hLine);
-    }
-
-    for (const v of villages) {
-      const halo = document.createElementNS(ns, 'circle');
-      halo.setAttribute('cx', v.x);
-      halo.setAttribute('cy', v.y);
-      halo.setAttribute('r', v.isMine ? 2.2 : 1.6);
-      halo.setAttribute('class', 'map-village-dot-halo');
-      svg.appendChild(halo);
-
-      const dot = document.createElementNS(ns, 'circle');
-      dot.setAttribute('cx', v.x);
-      dot.setAttribute('cy', v.y);
-      dot.setAttribute('r', v.isMine ? 1.3 : 0.9);
-      dot.setAttribute('class', 'map-village-dot ' + (v.isMine ? 'is-mine' : (CIV_CLASS[v.civilization] || 'civ-roma')));
-      dot.addEventListener('click', () => openVillageInfoSheet(v));
-      svg.appendChild(dot);
-
-      const label = document.createElementNS(ns, 'text');
-      label.setAttribute('x', v.x);
-      label.setAttribute('y', v.y - 2);
-      label.setAttribute('class', v.isMine ? 'map-village-label' : 'map-village-clan-tag');
-      label.textContent = v.isMine ? 'Sen' : (v.clanTag || '');
-      if (label.textContent) svg.appendChild(label);
-    }
-
-    for (const t of state.mapNpcTargets) {
-      const isOasis = t.npcType === 'oasis';
-      const dotClass = isOasis ? (t.claimed ? 'npc-claimed' : 'npc-oasis') : 'npc-bandit';
-
-      const dot = document.createElementNS(ns, 'circle');
-      dot.setAttribute('cx', t.x);
-      dot.setAttribute('cy', t.y);
-      dot.setAttribute('r', 0.95);
-      dot.setAttribute('class', 'map-npc-dot ' + dotClass);
-      dot.addEventListener('click', () => openNpcInfoSheet(t));
-      svg.appendChild(dot);
-
-      const icon = document.createElementNS(ns, 'use');
-      icon.setAttribute('href', isOasis ? '#icon-oasis' : '#icon-bandit-camp');
-      icon.setAttribute('x', t.x - 0.7);
-      icon.setAttribute('y', t.y - 0.7);
-      icon.setAttribute('width', 1.4);
-      icon.setAttribute('height', 1.4);
-      icon.style.pointerEvents = 'none';
-      svg.appendChild(icon);
-    }
+    drawTerrainLayer(svg, worldSize);
+    drawGridLayer(svg, worldSize);
+    // Isaretci katmani applyMapView() -> redrawMapMarkers() ile olusturulur.
 
     applyMapView();
   }

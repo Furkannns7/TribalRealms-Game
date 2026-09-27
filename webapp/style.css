@@ -909,20 +909,21 @@ html, body {
   height: 100%;
   border-radius: 18px;
   overflow: hidden;
-  background:
-    radial-gradient(ellipse 22% 14% at 15% 20%, rgba(95,143,78,0.35) 0%, transparent 70%),
-    radial-gradient(ellipse 26% 16% at 80% 15%, rgba(95,143,78,0.3) 0%, transparent 70%),
-    radial-gradient(ellipse 20% 14% at 70% 75%, rgba(139,115,85,0.3) 0%, transparent 70%),
-    radial-gradient(ellipse 24% 15% at 20% 80%, rgba(95,143,78,0.28) 0%, transparent 70%),
-    radial-gradient(ellipse 30% 20% at 50% 50%, rgba(201,168,116,0.2) 0%, transparent 75%),
-    #ddc9a3;
+  background: #c9b489;
   box-shadow: inset 0 0 0 4px var(--wood-mid), inset 0 0 30px rgba(0,0,0,0.12);
 }
 
 #map-svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 #map-svg:active { cursor: grabbing; }
 
-.map-grid-line { stroke: rgba(74, 52, 35, 0.16); stroke-width: 0.06; stroke-dasharray: 0.3 0.3; }
+.map-base-ground { fill: #ddc9a3; }
+
+.map-terrain-forest { fill: #4f7a44; opacity: 0.5; }
+.map-terrain-hill { fill: #8a7052; opacity: 0.4; }
+.map-terrain-meadow { fill: #b9c98a; opacity: 0.35; }
+.map-terrain-lake { fill: #6ea3c4; opacity: 0.55; stroke: #4f81a0; stroke-width: 0.15; }
+
+.map-grid-line { stroke: rgba(74, 52, 35, 0.13); stroke-width: 0.06; stroke-dasharray: 0.3 0.4; }
 
 .map-village-dot-halo {
   fill: rgba(46, 36, 24, 0.12);
