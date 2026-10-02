@@ -241,7 +241,43 @@ function completeFinishedNpcAttacks() {
 }
 
 function getOutgoingNpcAttacks(villageId) {
-  return db.prepare('SELECT id, npc_target_id, arrives_at FROM npc_attacks WHERE attacker_village_id = ? ORDER BY arrives_at ASC').all(villageId);
+  return db.prepare(`
+    SELECT na.id, na.units, na.arrives_at, nt.name AS target_name
+    FROM npc_attacks na
+    JOIN npc_targets nt ON nt.id = na.npc_target_id
+    WHERE na.attacker_village_id = ?
+    ORDER BY na.arrives_at ASC
+  `).all(villageId);
+}
+
+// Bir koyun su an yolda olan TUM PvE saldirilarindaki birliklerin
+// toplamini (tip -> adet) dondurur.
+function getNpcUnitsInTransit(villageId) {
+  const rows = db.prepare('SELECT units FROM npc_attacks WHERE attacker_village_id = ?').all(villageId);
+  const totals = {};
+  for (const row of rows) {
+    const units = JSON.parse(row.units);
+    for (const [type, count] of Object.entries(units)) {
+      totals[type] = (totals[type] || 0) + count;
+    }
+  }
+  return totals;
+}
+
+// Henuz varmamis bir PvE saldirisini iptal eder; birlikler koye geri doner.
+function cancelNpcAttack(attackId, villageId) {
+  const attack = db.prepare('SELECT * FROM npc_attacks WHERE id = ? AND attacker_village_id = ?').get(attackId, villageId);
+  if (!attack) {
+    return { success: false, reason: 'Saldiri bulunamadi (belki zaten sonuclandi).' };
+  }
+
+  const units = JSON.parse(attack.units);
+  for (const [type, count] of Object.entries(units)) {
+    addUnits(villageId, type, count);
+  }
+
+  db.prepare('DELETE FROM npc_attacks WHERE id = ?').run(attackId);
+  return { success: true };
 }
 
 module.exports = {
@@ -251,5 +287,7 @@ module.exports = {
   getOasisBonusMultiplier,
   attackNpcTarget,
   completeFinishedNpcAttacks,
-  getOutgoingNpcAttacks
+  getOutgoingNpcAttacks,
+  getNpcUnitsInTransit,
+  cancelNpcAttack
 };

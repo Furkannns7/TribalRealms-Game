@@ -239,11 +239,49 @@ function completeFinishedAttacks() {
 // ---------------------------------------------------------
 
 function getOutgoingAttacks(villageId) {
-  return db.prepare('SELECT id, arrives_at FROM attacks WHERE attacker_village_id = ? ORDER BY arrives_at ASC').all(villageId);
+  return db.prepare(`
+    SELECT a.id, a.units, a.arrives_at, v.name AS target_name
+    FROM attacks a
+    JOIN villages v ON v.id = a.defender_village_id
+    WHERE a.attacker_village_id = ?
+    ORDER BY a.arrives_at ASC
+  `).all(villageId);
 }
 
 function getIncomingAttacks(villageId) {
-  return db.prepare('SELECT id, arrives_at FROM attacks WHERE defender_village_id = ? ORDER BY arrives_at ASC').all(villageId);
+  return db.prepare(`
+    SELECT id, arrives_at FROM attacks WHERE defender_village_id = ? ORDER BY arrives_at ASC
+  `).all(villageId);
+}
+
+// Bir koyun su an yolda olan (henuz varmamis) TUM saldirilarindaki
+// birliklerin toplamini (tip -> adet) dondurur. "Savasta/yolda" gostergesi icin.
+function getUnitsInTransit(villageId) {
+  const rows = db.prepare('SELECT units FROM attacks WHERE attacker_village_id = ?').all(villageId);
+  const totals = {};
+  for (const row of rows) {
+    const units = JSON.parse(row.units);
+    for (const [type, count] of Object.entries(units)) {
+      totals[type] = (totals[type] || 0) + count;
+    }
+  }
+  return totals;
+}
+
+// Henuz varmamis bir saldiriyi iptal eder; gonderilen birlikler koye geri doner.
+function cancelAttack(attackId, villageId) {
+  const attack = db.prepare('SELECT * FROM attacks WHERE id = ? AND attacker_village_id = ?').get(attackId, villageId);
+  if (!attack) {
+    return { success: false, reason: 'Saldiri bulunamadi (belki zaten sonuclandi).' };
+  }
+
+  const units = JSON.parse(attack.units);
+  for (const [type, count] of Object.entries(units)) {
+    addUnits(villageId, type, count);
+  }
+
+  db.prepare('DELETE FROM attacks WHERE id = ?').run(attackId);
+  return { success: true };
 }
 
 function getReportsForUser(userId, limit) {
@@ -272,5 +310,7 @@ module.exports = {
   completeFinishedAttacks,
   getOutgoingAttacks,
   getIncomingAttacks,
+  getUnitsInTransit,
+  cancelAttack,
   getReportsForUser
 };

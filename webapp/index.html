@@ -333,13 +333,30 @@
   <main id="view-attack" hidden>
     <div class="panel-scroll">
       <section class="mini-section">
-        <div id="incoming-banner" class="incoming-banner hidden"></div>
+        <h2 class="mini-heading">Gelen Saldırılar</h2>
+        <div id="incoming-list" class="queue-list"></div>
+      </section>
+
+      <section class="mini-section">
+        <h2 class="mini-heading">Askerlerim</h2>
+        <p class="sheet-cost-label">Boşta</p>
+        <div id="idle-army-list" class="queue-list"></div>
+        <p class="sheet-cost-label" style="margin-top:10px;">Savaşta / Yolda</p>
+        <div id="in-battle-army-list" class="queue-list"></div>
+      </section>
+
+      <section class="mini-section">
         <h2 class="mini-heading">Saldırı Gönder</h2>
         <input id="attack-target" type="text" placeholder="Kullanıcı adı veya Telegram ID" class="text-input" autocomplete="off" />
         <div id="attack-unit-list" class="unit-select-list"></div>
         <button id="attack-send-btn" class="upgrade-btn">Saldırıya Gönder</button>
+      </section>
+
+      <section class="mini-section">
+        <h2 class="mini-heading">Giden Saldırılar</h2>
         <div id="outgoing-list" class="queue-list"></div>
       </section>
+
       <section class="mini-section">
         <h2 class="mini-heading">Savaş Raporları</h2>
         <div id="reports-list" class="reports-list"></div>

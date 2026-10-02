@@ -1,5 +1,9 @@
 // server.js
-// Mini App sunucusu ve API uclari.
+// Kucuk bir web sunucusu: hem Telegram Mini App'in (Web App) dosyalarini
+// (webapp/ klasoru) sunar hem de mini app'in kullandigi API uc noktalarini
+// saglar: koy/bina verisi, medeniyet secimi, asker egitimi, saldiri ve
+// savas raporlari. bot.js ile AYNI surecte, ayni veritabanini paylasarak
+// calisir — ayri bir sunucu baslatmana gerek yok.
 
 const express = require('express');
 const crypto = require('crypto');
@@ -13,12 +17,15 @@ const { getVillageBuildings, getBuilding, startUpgrade, refreshVillage } = requi
 const { createVillage } = require('./players');
 const { getArmy, getTrainingQueue, completeFinishedTraining, startTraining } = require('./military');
 const {
-  launchAttack, completeFinishedAttacks, getOutgoingAttacks, getIncomingAttacks, getReportsForUser
+  launchAttack, completeFinishedAttacks, getOutgoingAttacks, getIncomingAttacks,
+  getUnitsInTransit, cancelAttack, getReportsForUser
 } = require('./combat');
 const { getVillageOffers, getOtherOffers, createOffer, cancelOffer, acceptOffer } = require('./market');
 const { getRecentMessages, sendMessage, getClanMessages, sendClanMessage } = require('./chat');
 const { getClanById, getClanMembers, getAllClans, createClan, joinClan, leaveClan, kickMember } = require('./clans');
-const { getMapNpcTargets, getNpcTarget, attackNpcTarget, getOutgoingNpcAttacks } = require('./npc');
+const {
+  getMapNpcTargets, getNpcTarget, attackNpcTarget, getOutgoingNpcAttacks, getNpcUnitsInTransit, cancelNpcAttack
+} = require('./npc');
 
 const BOT_TOKEN = (process.env.BOT_TOKEN || '').trim();
 
@@ -55,6 +62,8 @@ function verifyInitData(initData) {
   }
 }
 
+// initData'yi dogrulayip veritabanindaki kullaniciyi dondurur (koyu olsun
+// olmasin). Basarisiz olursa null doner.
 function authenticateUser(initData) {
   const tgUser = verifyInitData(initData);
   if (!tgUser) return null;
@@ -116,6 +125,32 @@ function buildVillagePayload(villageId, userId) {
     finishesAt: q.finishes_at
   }));
 
+  // Su an yolda olan (hem oyuncu koylerine hem PvE hedeflerine giden)
+  // saldirilardaki birliklerin toplami -> "savasta/yolda" gostergesi.
+  const inTransitTotals = {};
+  for (const [type, count] of Object.entries(getUnitsInTransit(villageId))) {
+    inTransitTotals[type] = (inTransitTotals[type] || 0) + count;
+  }
+  for (const [type, count] of Object.entries(getNpcUnitsInTransit(villageId))) {
+    inTransitTotals[type] = (inTransitTotals[type] || 0) + count;
+  }
+  const inBattleArmy = Object.entries(inTransitTotals).map(([type, count]) => ({
+    type, name: MILITARY_UNITS[type].name, count
+  }));
+
+  const unitsToList = (unitsJson) => Object.entries(JSON.parse(unitsJson)).map(([type, count]) => ({
+    type, name: MILITARY_UNITS[type].name, count
+  }));
+
+  const outgoingVillageAttacks = getOutgoingAttacks(villageId).map((a) => ({
+    id: a.id, attackType: 'village', targetName: a.target_name, arrivesAt: a.arrives_at, units: unitsToList(a.units)
+  }));
+  const outgoingNpcAttacksList = getOutgoingNpcAttacks(villageId).map((a) => ({
+    id: a.id, attackType: 'npc', targetName: a.target_name, arrivesAt: a.arrives_at, units: unitsToList(a.units)
+  }));
+  const outgoingAttacksCombined = outgoingVillageAttacks.concat(outgoingNpcAttacksList)
+    .sort((a, b) => new Date(a.arrivesAt) - new Date(b.arrivesAt));
+
   return {
     village: {
       name: village.name,
@@ -135,13 +170,15 @@ function buildVillagePayload(villageId, userId) {
     buildings,
     barracksLevel: barracks.level,
     army: armyRows.map((r) => ({ type: r.unit_type, name: MILITARY_UNITS[r.unit_type].name, count: r.count })),
+    inBattleArmy,
     unitRoster,
     trainingQueue,
-    outgoingAttacks: getOutgoingAttacks(villageId).map((a) => ({ arrivesAt: a.arrives_at })),
-    incomingAttacks: getIncomingAttacks(villageId).map((a) => ({ arrivesAt: a.arrives_at }))
+    outgoingAttacks: outgoingAttacksCombined,
+    incomingAttacks: getIncomingAttacks(villageId).map((a) => ({ id: a.id, arrivesAt: a.arrives_at }))
   };
 }
 
+// Ham bir savas raporu satirini, bakan kisiye gore okunabilir hale getirir.
 function formatReport(row, viewerUserId) {
   const isAttacker = row.attacker_user_id === viewerUserId;
   const unitsSent = JSON.parse(row.units_sent);
@@ -169,6 +206,8 @@ function formatReport(row, viewerUserId) {
   };
 }
 
+// Bir koyun pazar durumunu (seviye, kendi teklifleri, baskalarinin
+// teklifleri, guncel kaynaklar) mini app'in anlayacagi JSON'a cevirir.
 function buildMarketPayload(villageId) {
   const village = refreshVillage(villageId);
   const marketBuilding = getBuilding(villageId, 'market');
@@ -212,6 +251,8 @@ function formatChatMessages(rows, viewerUserId) {
   }));
 }
 
+// Bu kullanicinin klan durumunu (klandaysa uye listesiyle, degilse
+// katilinabilecek klan listesiyle) mini app'in anlayacagi JSON'a cevirir.
 function buildClanStatusPayload(dbUser) {
   if (!dbUser.clan_id) {
     return {
@@ -235,11 +276,12 @@ function buildClanStatusPayload(dbUser) {
 }
 
 function startServer(port) {
-  const actualPort = process.env.PORT || port || 3000;
   const app = express();
   app.use(express.json());
   app.use(express.static(path.join(__dirname, 'webapp')));
 
+  // Koy + binalar + ordu verisini getirir. Koy yoksa (henuz medeniyet
+  // secilmemis) bunun yerine secim ekrani icin gereken veriyi dondurur.
   app.post('/api/village', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) {
@@ -258,6 +300,7 @@ function startServer(port) {
     res.json(buildVillagePayload(village.id, dbUser.id));
   });
 
+  // Ilk koyu, secilen medeniyetle birlikte olusturur.
   app.post('/api/choose-civilization', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) {
@@ -278,6 +321,7 @@ function startServer(port) {
     res.json(buildVillagePayload(village.id, dbUser.id));
   });
 
+  // Bir binayi bir ust seviyeye yukseltmeyi dener.
   app.post('/api/upgrade', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -297,6 +341,7 @@ function startServer(port) {
     res.json({ success: true, timeSeconds: result.timeSeconds, ...buildVillagePayload(village.id, dbUser.id) });
   });
 
+  // Asker egitimi baslatir.
   app.post('/api/train', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -323,6 +368,7 @@ function startServer(port) {
     res.json({ success: true, ...buildVillagePayload(village.id, dbUser.id) });
   });
 
+  // Baska bir oyuncunun koyune saldiri gonderir.
   app.post('/api/attack', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -355,6 +401,7 @@ function startServer(port) {
     });
   });
 
+  // Bir vaha ya da haydut kampina (PvE) saldiri gonderir.
   app.post('/api/npc/attack', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -387,6 +434,30 @@ function startServer(port) {
     });
   });
 
+  // Henuz varmamis bir saldiriyi (oyuncu koyune ya da PvE hedefine) iptal
+  // eder; birlikler koye geri doner.
+  app.post('/api/attack/cancel', (req, res) => {
+    const dbUser = authenticateUser(req.body.initData);
+    if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
+    const village = getVillageForUser(dbUser);
+    if (!village) return res.status(404).json({ error: 'Once koy kurmalisin.' });
+
+    const attackId = Number(req.body.attackId);
+    const attackType = req.body.attackType;
+
+    const result = attackType === 'npc'
+      ? cancelNpcAttack(attackId, village.id)
+      : cancelAttack(attackId, village.id);
+
+    if (!result.success) {
+      return res.status(400).json({ error: result.reason });
+    }
+
+    res.json({ success: true, ...buildVillagePayload(village.id, dbUser.id) });
+  });
+
+  // Bu kullanicinin (saldiran ya da savunan olarak) katildigi savas
+  // raporlarini (yagmalama loglarini) getirir.
   app.post('/api/reports', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -396,6 +467,9 @@ function startServer(port) {
     res.json({ reports: rows.map((r) => formatReport(r, dbUser.id)) });
   });
 
+  // Dunya haritasindaki tum koyleri (sahibi, medeniyeti, konumu, benden
+  // uzakligi) getirir. Kaynak/ordu bilgisi PAYLASILMAZ, sadece harita icin
+  // gereken genel bilgiler doner.
   app.post('/api/map', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -448,6 +522,8 @@ function startServer(port) {
     res.json({ worldSize: WORLD_SIZE, villages, npcTargets });
   });
 
+  // Bu koyun pazar durumunu (seviye, kendi teklifleri, baskalarinin
+  // teklifleri) getirir.
   app.post('/api/market', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -457,6 +533,7 @@ function startServer(port) {
     res.json(buildMarketPayload(village.id));
   });
 
+  // Yeni bir takas teklifi olusturur.
   app.post('/api/market/create', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -477,6 +554,7 @@ function startServer(port) {
     res.json(buildMarketPayload(village.id));
   });
 
+  // Kendi teklifini iptal eder.
   app.post('/api/market/cancel', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -491,6 +569,7 @@ function startServer(port) {
     res.json(buildMarketPayload(village.id));
   });
 
+  // Baska bir oyuncunun teklifini kabul eder.
   app.post('/api/market/accept', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -505,6 +584,7 @@ function startServer(port) {
     res.json(buildMarketPayload(village.id));
   });
 
+  // Genel sohbetteki son mesajlari getirir.
   app.post('/api/chat', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -512,6 +592,7 @@ function startServer(port) {
     res.json({ messages: formatChatMessages(getRecentMessages(50), dbUser.id) });
   });
 
+  // Genel sohbete yeni bir mesaj gonderir.
   app.post('/api/chat/send', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -524,6 +605,7 @@ function startServer(port) {
     res.json({ messages: formatChatMessages(getRecentMessages(50), dbUser.id) });
   });
 
+  // Bu kullanicinin klan durumunu getirir.
   app.post('/api/clan', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -531,6 +613,7 @@ function startServer(port) {
     res.json(buildClanStatusPayload(dbUser));
   });
 
+  // Yeni bir klan kurar.
   app.post('/api/clan/create', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -544,6 +627,7 @@ function startServer(port) {
     res.json(buildClanStatusPayload(freshUser));
   });
 
+  // Var olan bir klana katilir.
   app.post('/api/clan/join', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -557,6 +641,7 @@ function startServer(port) {
     res.json(buildClanStatusPayload(freshUser));
   });
 
+  // Klandan ayrilir.
   app.post('/api/clan/leave', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -570,6 +655,7 @@ function startServer(port) {
     res.json(buildClanStatusPayload(freshUser));
   });
 
+  // Klan lideri, baska bir uyeyi atar.
   app.post('/api/clan/kick', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -582,6 +668,7 @@ function startServer(port) {
     res.json(buildClanStatusPayload(dbUser));
   });
 
+  // Klan sohbetindeki son mesajlari getirir.
   app.post('/api/clan/chat', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -590,6 +677,7 @@ function startServer(port) {
     res.json({ messages: formatChatMessages(getClanMessages(dbUser.clan_id, 50), dbUser.id) });
   });
 
+  // Klan sohbetine mesaj gonderir.
   app.post('/api/clan/chat/send', (req, res) => {
     const dbUser = authenticateUser(req.body.initData);
     if (!dbUser) return res.status(401).json({ error: 'Dogrulama basarisiz.' });
@@ -603,9 +691,8 @@ function startServer(port) {
     res.json({ messages: formatChatMessages(getClanMessages(dbUser.clan_id, 50), dbUser.id) });
   });
 
-  // 0.0.0.0 host eklemesi yapildi:
-  app.listen(actualPort, '0.0.0.0', () => {
-    console.log(`Mini App sunucusu ${actualPort} portunda (0.0.0.0) dinleniyor...`);
+  app.listen(port, () => {
+    console.log(`Mini App sunucusu http://localhost:${port} adresinde calisiyor.`);
   });
 }
 

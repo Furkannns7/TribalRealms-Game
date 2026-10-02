@@ -53,6 +53,7 @@
     buildings: [],
     barracksLevel: 1,
     army: [],
+    inBattleArmy: [],
     unitRoster: [],
     trainingQueue: [],
     outgoingAttacks: [],
@@ -133,7 +134,9 @@
     barracksLevelEl: document.getElementById('barracks-level'),
     trainingQueueList: document.getElementById('training-queue-list'),
     unitRosterEl: document.getElementById('unit-roster'),
-    incomingBanner: document.getElementById('incoming-banner'),
+    incomingList: document.getElementById('incoming-list'),
+    idleArmyList: document.getElementById('idle-army-list'),
+    inBattleArmyList: document.getElementById('in-battle-army-list'),
     attackTargetInput: document.getElementById('attack-target'),
     attackUnitList: document.getElementById('attack-unit-list'),
     attackSendBtn: document.getElementById('attack-send-btn'),
@@ -187,6 +190,7 @@
     state.buildings = data.buildings;
     state.barracksLevel = data.barracksLevel;
     state.army = data.army;
+    state.inBattleArmy = data.inBattleArmy;
     state.unitRoster = data.unitRoster;
     state.trainingQueue = data.trainingQueue;
     state.outgoingAttacks = data.outgoingAttacks;
@@ -509,30 +513,82 @@
   // ---------------------------------------------------------
 
   function renderAttack() {
-    if (state.incomingAttacks.length > 0) {
-      const soonest = state.incomingAttacks[0];
-      el.incomingBanner.dataset.finishesAt = soonest.arrivesAt;
-      el.incomingBanner.textContent = `⚠ Gelen saldırı! Varış: ${formatRemaining(soonest.arrivesAt)}`;
-      el.incomingBanner.classList.remove('hidden');
+    // Gelen saldirilar
+    el.incomingList.innerHTML = '';
+    if (state.incomingAttacks.length === 0) {
+      el.incomingList.innerHTML = '<p class="queue-empty">Gelen saldırı yok.</p>';
     } else {
-      el.incomingBanner.classList.add('hidden');
-      delete el.incomingBanner.dataset.finishesAt;
+      for (const a of state.incomingAttacks) {
+        const row = document.createElement('div');
+        row.className = 'queue-item';
+        row.innerHTML =
+          `<span>⚠ Saldırı geliyor</span>` +
+          `<span class="queue-timer" data-finishes-at="${a.arrivesAt}">${formatRemaining(a.arrivesAt)}</span>`;
+        el.incomingList.appendChild(row);
+      }
     }
 
+    // Bosta ordu
+    el.idleArmyList.innerHTML = '';
+    if (state.army.length === 0) {
+      el.idleArmyList.innerHTML = '<p class="queue-empty">Boşta birliğin yok.</p>';
+    } else {
+      for (const u of state.army) {
+        const row = document.createElement('div');
+        row.className = 'queue-item';
+        row.innerHTML = `<span>${u.name}</span><span>${u.count} adet</span>`;
+        el.idleArmyList.appendChild(row);
+      }
+    }
+
+    // Savasta / yolda ordu
+    el.inBattleArmyList.innerHTML = '';
+    if (!state.inBattleArmy || state.inBattleArmy.length === 0) {
+      el.inBattleArmyList.innerHTML = '<p class="queue-empty">Savaşta/yolda birlik yok.</p>';
+    } else {
+      for (const u of state.inBattleArmy) {
+        const row = document.createElement('div');
+        row.className = 'queue-item';
+        row.innerHTML = `<span>${u.name}</span><span>${u.count} adet</span>`;
+        el.inBattleArmyList.appendChild(row);
+      }
+    }
+
+    // Giden saldirilar (iptal edilebilir)
     el.outgoingList.innerHTML = '';
     if (state.outgoingAttacks.length === 0) {
       el.outgoingList.innerHTML = '<p class="queue-empty">Yolda saldırın yok.</p>';
     } else {
       for (const a of state.outgoingAttacks) {
+        const unitsSummary = a.units.map((u) => `${u.count} ${u.name}`).join(', ');
         const row = document.createElement('div');
-        row.className = 'queue-item';
+        row.className = 'queue-item offer-item';
         row.innerHTML =
-          `<span>Saldırı yolda</span>` +
-          `<span class="queue-timer" data-finishes-at="${a.arrivesAt}">${formatRemaining(a.arrivesAt)}</span>`;
+          `<span class="offer-text">${a.targetName}<span class="offer-from">${unitsSummary}</span></span>` +
+          `<span class="queue-timer" data-finishes-at="${a.arrivesAt}">${formatRemaining(a.arrivesAt)}</span>` +
+          `<button class="offer-action-btn cancel" data-id="${a.id}" data-type="${a.attackType}">İptal</button>`;
         el.outgoingList.appendChild(row);
       }
+      el.outgoingList.querySelectorAll('.offer-action-btn.cancel').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try {
+            const data = await apiPost('/api/attack/cancel', {
+              attackId: Number(btn.dataset.id),
+              attackType: btn.dataset.type
+            });
+            applyPayload(data);
+            render();
+            showToast('Saldırı iptal edildi, birlikler geri döndü.');
+          } catch (err) {
+            showToast(err.message || 'İptal edilemedi.');
+            btn.disabled = false;
+          }
+        });
+      });
     }
 
+    // Saldiri formu (sadece bosta birlikler gonderilebilir)
     el.attackUnitList.innerHTML = '';
     if (state.army.length === 0) {
       el.attackUnitList.innerHTML = '<p class="queue-empty">Saldırabileceğin birliğin yok. Önce Askeriye\'den asker eğit.</p>';
@@ -1004,6 +1060,7 @@
 
   const CIV_CLASS = { roma: 'civ-roma', galya: 'civ-galya', toton: 'civ-toton' };
   const MAP_MIN_SPAN = 6;
+  const MAP_MAX_SPAN = 60; // tum haritayi (200) asla tek seferde gosterme, hep biraz gezinmek gereksin
   const NS = 'http://www.w3.org/2000/svg';
   let mapVillages = [];
   let activeMapVillageId = null;
@@ -1026,8 +1083,8 @@
 
   function clampMapView(view) {
     let { x, y, w, h } = view;
-    w = Math.min(Math.max(w, MAP_MIN_SPAN), mapWorldSize);
-    h = Math.min(Math.max(h, MAP_MIN_SPAN), mapWorldSize);
+    w = Math.min(Math.max(w, MAP_MIN_SPAN), Math.min(MAP_MAX_SPAN, mapWorldSize));
+    h = Math.min(Math.max(h, MAP_MIN_SPAN), Math.min(MAP_MAX_SPAN, mapWorldSize));
     x = Math.min(Math.max(x, 0), Math.max(0, mapWorldSize - w));
     y = Math.min(Math.max(y, 0), Math.max(0, mapWorldSize - h));
     return { x, y, w, h };
@@ -1525,9 +1582,6 @@
     document.querySelectorAll('.queue-timer[data-finishes-at]').forEach((elm) => {
       elm.textContent = formatRemaining(elm.dataset.finishesAt);
     });
-    if (el.incomingBanner.dataset.finishesAt && !el.incomingBanner.classList.contains('hidden')) {
-      el.incomingBanner.textContent = `⚠ Gelen saldırı! Varış: ${formatRemaining(el.incomingBanner.dataset.finishesAt)}`;
-    }
     if (state.activeSheetType) {
       const building = state.buildings.find((b) => b.type === state.activeSheetType);
       if (building && building.upgrading) updateCountdownUI(building);
